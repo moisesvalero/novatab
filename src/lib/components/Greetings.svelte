@@ -1,25 +1,41 @@
 <script>
-  import { onMount } from 'svelte';
-  import { settingsStore } from '$lib/stores/settingsStore';
-  import { weatherStore } from '$lib/stores/weatherStore';
+  import { onMount, onDestroy } from "svelte";
+  import { settingsStore } from "$lib/stores/settingsStore";
+  import { weatherStore } from "$lib/stores/weatherStore";
+  import { formatTemperature } from "$lib/utils/weather";
+
+  let currentHour = $state(new Date().getHours());
+  let hourInterval;
 
   let greetingText = $derived.by(() => {
-    const hour = new Date().getHours();
-    if (hour >= 12 && hour < 20) {
-      return 'Buenas Tardes';
-    } else if (hour >= 20 || hour < 6) {
-      return 'Buenas Noches';
+    if (currentHour >= 12 && currentHour < 20) {
+      return "Buenas Tardes";
     }
-    return 'Buenos Días';
+    if (currentHour >= 20 || currentHour < 6) {
+      return "Buenas Noches";
+    }
+    return "Buenos Días";
   });
 
   let userName = $derived($settingsStore.userName);
   let showWeather = $derived($settingsStore.widgets.weather);
-
+  let weatherUnit = $derived($settingsStore.weatherUnit);
   let weather = $derived($weatherStore.weather);
 
+  $effect(() => {
+    if (showWeather) {
+      weatherStore.init();
+    }
+  });
+
   onMount(() => {
-    weatherStore.init();
+    hourInterval = setInterval(() => {
+      currentHour = new Date().getHours();
+    }, 60_000);
+  });
+
+  onDestroy(() => {
+    if (hourInterval) clearInterval(hourInterval);
   });
 </script>
 
@@ -30,7 +46,7 @@
 
   {#if showWeather && weather}
     <p class="weather-subtext">
-      {weather.desc} • {weather.temp}°C
+      {weather.desc} • {formatTemperature(weather.temp, weatherUnit)}
     </p>
   {/if}
 </div>
@@ -59,7 +75,7 @@
   .weather-subtext {
     font-size: clamp(0.85rem, 1.5vw, 1rem);
     font-weight: 400;
-    color: rgba(255, 255, 255, 0.85);
+    color: rgba(255, 255, 255, 0.88);
     margin-top: 0.35rem;
     letter-spacing: 0.01em;
   }

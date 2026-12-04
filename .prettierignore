@@ -1,0 +1,8 @@
+.svelte-kit
+.vercel
+build
+dist
+node_modules
+pnpm-lock.yaml
+LICENSE
+static/sitemap.xml

@@ -1,6 +1,6 @@
 <script>
-  import { quotesStore } from '$lib/stores/quotesStore';
-  import { RefreshCw } from '@lucide/svelte';
+  import { quotesStore } from "$lib/stores/quotesStore";
+  import { RefreshCw } from "@lucide/svelte";
 
   let q = $derived($quotesStore.quote);
 
@@ -13,8 +13,14 @@
   <p class="quote-text">“{q.text}”</p>
   <div class="quote-author-row">
     <span class="quote-author">— {q.author}</span>
-    <button type="button" class="btn-next-quote" onclick={handleNext} title="Siguiente frase" aria-label="Siguiente frase">
-      <RefreshCw size={11} />
+    <button
+      type="button"
+      class="btn-next-quote"
+      onclick={handleNext}
+      title="Siguiente frase"
+      aria-label="Siguiente frase"
+    >
+      <RefreshCw size={12} aria-hidden="true" />
     </button>
   </div>
 </div>
@@ -32,7 +38,7 @@
     font-size: 0.88rem;
     font-style: italic;
     font-weight: 400;
-    color: rgba(255, 255, 255, 0.85);
+    color: rgba(255, 255, 255, 0.9);
     line-height: 1.45;
     margin-bottom: 4px;
   }
@@ -45,24 +51,40 @@
   }
 
   .quote-author {
-    font-size: 0.76rem;
+    font-size: 0.78rem;
     font-weight: 500;
-    color: rgba(255, 255, 255, 0.65);
+    color: rgba(255, 255, 255, 0.8);
     letter-spacing: 0.02em;
   }
 
   .btn-next-quote {
-    color: rgba(255, 255, 255, 0.5);
-    padding: 2px;
+    width: 28px;
+    height: 28px;
+    color: rgba(255, 255, 255, 0.72);
     border-radius: 50%;
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition: transform 0.3s ease, color 0.2s ease;
+    transition:
+      color 0.2s ease,
+      background-color 0.2s ease;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .btn-next-quote {
+      transition:
+        transform 0.3s ease,
+        color 0.2s ease,
+        background-color 0.2s ease;
+    }
+
+    .btn-next-quote:hover {
+      transform: rotate(180deg);
+    }
   }
 
   .btn-next-quote:hover {
     color: #ffffff;
-    transform: rotate(180deg);
+    background: rgba(255, 255, 255, 0.14);
   }
 </style>

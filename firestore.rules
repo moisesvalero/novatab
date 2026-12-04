@@ -1,10 +1,259 @@
 rules_version = '2';
 
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures
+// for the NovaTab application (cloud-synced startpage):
+//
+// Collection: users
+// Document ID: {userId} (matches Firebase Auth request.auth.uid)
+// Operations:
+//   - get: owner only (real-time onSnapshot listener on own doc)
+//   - list: explicitly denied (prevents user enumeration)
+//   - create / update: owner only, validated via isValidUserProfile()
+//     (compatible with setDoc(..., { merge: true }))
+//   - delete: owner only (optional user data deletion)
+// Fields (all optional to support partial merges; at least 1 key required):
+//   - settings: map (optional, max 30 keys)
+//       * theme: string ('dark' | 'light' | 'system')
+//       * themeUserSelected: bool (legacy preference)
+//       * clockType: string ('digital' | 'analog')
+//       * clockFormat: string ('24h' | '12h')
+//       * showSeconds: bool
+//       * showDate: bool
+//       * userName: string (0..100 chars)
+//       * tabTitle: string (0..100 chars)
+//       * tabEmoji: string (0..16 chars)
+//       * searchEngine: string (0..32 chars)
+//       * customSearchUrl: string (0..2048 chars, legacy preference)
+//       * searchInNewTab: bool
+//       * weatherCity: string (0..120 chars)
+//       * weatherUnit: string ('celsius' | 'fahrenheit')
+//       * widgets: map (max 20 keys; known widget toggles are bool)
+//   - links: list (optional, max 300 elements of { id, title, url })
+//       Note: CEL cannot iterate over arbitrary-length lists; per-item
+//       validation requires migrating links to a subcollection if needed.
+//   - background: map (optional, max 20 keys)
+//       * type: string ('image' | 'solid' | 'gradient')
+//       * currentIndex: int (0..1000)
+//       * blur: number (0..100)
+//       * darkness: number (0..100)
+//       * customUrl: string (empty or valid http(s) URL <= 2048 chars)
+//       * changeFrequency: string ('daily' | 'newtab' | 'manual')
+//       * solidColor: string (0..64 chars, no CSS/HTML breakout chars)
+//       * gradient: string (0..512 chars, no CSS/HTML breakout chars)
+//       * blurVersion: int (0..100, migration metadata)
+//   - notes: string (optional, 0..50000 chars)
+//   - weatherLocation: map (optional, max 10 keys)
+//       * lat: number (-90..90)
+//       * lon: number (-180..180)
+//       * city: string (0..120 chars)
+//       * country: string (0..120 chars)
+//       * mode: string ('default' | 'auto' | 'manual')
+//   - updatedAt: number (optional, Unix epoch ms > 0 and <= 9999999999999)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Only authenticated users can access their own document
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request comes from an authenticated Firebase Auth user
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the document path
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate that a map only contains keys from the allowed list
+    function hasOnlyAllowedFields(data, allowedFields) {
+      return data.keys().hasOnly(allowedFields);
+    }
+
+    // Validate optional boolean key inside a map
+    function isOptionalBool(mapData, key) {
+      return !(key in mapData) || mapData[key] is bool;
+    }
+
+    // Validate optional string length inside a map
+    function isOptionalStringLength(mapData, key, minLen, maxLen) {
+      return !(key in mapData) ||
+             (mapData[key] is string &&
+              mapData[key].size() >= minLen &&
+              mapData[key].size() <= maxLen);
+    }
+
+    // Validate optional string enum inside a map
+    function isOptionalStringIn(mapData, key, allowedValues) {
+      return !(key in mapData) ||
+             (mapData[key] is string && mapData[key] in allowedValues);
+    }
+
+    // Validate optional numeric range (accepts int or float; rejects NaN/Infinity)
+    function isOptionalNumberInRange(mapData, key, minVal, maxVal) {
+      return !(key in mapData) ||
+             (mapData[key] is number &&
+              mapData[key] >= minVal &&
+              mapData[key] <= maxVal);
+    }
+
+    // Validate optional integer range
+    function isOptionalIntInRange(mapData, key, minVal, maxVal) {
+      return !(key in mapData) ||
+             (mapData[key] is int &&
+              mapData[key] >= minVal &&
+              mapData[key] <= maxVal);
+    }
+
+    // Validate HTTP/HTTPS URL format without whitespace or CSS/HTML breakout chars
+    function isValidUrl(url) {
+      return url is string &&
+             url.size() <= 2048 &&
+             url.matches('^https?://[^\\s\'"<>()]+$');
+    }
+
+    // Validate list type and maximum length
+    function isValidList(listData, maxSize) {
+      return listData is list && listData.size() <= maxSize;
+    }
+
+    // Validate CSS color/gradient string (bounded, no declaration/HTML breakout chars)
+    function isOptionalSafeCssValue(mapData, key, maxLen) {
+      return !(key in mapData) ||
+             (mapData[key] is string &&
+              mapData[key].size() <= maxLen &&
+              mapData[key].matches('^[^;{}<>\'"]*$'));
+    }
+
+    // ===============================================================
+    // Domain Validators (used in BOTH create and update)
+    // ===============================================================
+
+    // Validate settings.widgets map
+    function isValidWidgets(w) {
+      return w is map &&
+             w.keys().size() <= 20 &&
+             isOptionalBool(w, 'clock') &&
+             isOptionalBool(w, 'greetings') &&
+             isOptionalBool(w, 'weather') &&
+             isOptionalBool(w, 'search') &&
+             isOptionalBool(w, 'quickLinks') &&
+             isOptionalBool(w, 'quotes') &&
+             isOptionalBool(w, 'pomodoro') &&
+             isOptionalBool(w, 'notes');
+    }
+
+    // Validate settings map
+    function isValidSettings(s) {
+      return s is map &&
+             s.keys().size() <= 30 &&
+             isOptionalStringIn(s, 'theme', ['dark', 'light', 'system']) &&
+             isOptionalBool(s, 'themeUserSelected') &&
+             isOptionalStringIn(s, 'clockType', ['digital', 'analog']) &&
+             isOptionalStringIn(s, 'clockFormat', ['24h', '12h']) &&
+             isOptionalBool(s, 'showSeconds') &&
+             isOptionalBool(s, 'showDate') &&
+             isOptionalStringLength(s, 'userName', 0, 100) &&
+             isOptionalStringLength(s, 'tabTitle', 0, 100) &&
+             isOptionalStringLength(s, 'tabEmoji', 0, 16) &&
+             isOptionalStringLength(s, 'searchEngine', 0, 32) &&
+             isOptionalStringLength(s, 'customSearchUrl', 0, 2048) &&
+             isOptionalBool(s, 'searchInNewTab') &&
+             isOptionalStringLength(s, 'weatherCity', 0, 120) &&
+             isOptionalStringIn(s, 'weatherUnit', ['celsius', 'fahrenheit']) &&
+             (!('widgets' in s) || isValidWidgets(s.widgets));
+    }
+
+    // Validate links list
+    function isValidLinks(links) {
+      return isValidList(links, 300);
+    }
+
+    // Validate background map
+    function isValidBackground(bg) {
+      return bg is map &&
+             bg.keys().size() <= 20 &&
+             isOptionalStringIn(bg, 'type', ['image', 'solid', 'gradient']) &&
+             isOptionalIntInRange(bg, 'currentIndex', 0, 1000) &&
+             isOptionalNumberInRange(bg, 'blur', 0, 100) &&
+             isOptionalNumberInRange(bg, 'darkness', 0, 100) &&
+             (!('customUrl' in bg) ||
+              (bg.customUrl is string &&
+               (bg.customUrl == '' || isValidUrl(bg.customUrl)))) &&
+             isOptionalStringIn(bg, 'changeFrequency', ['daily', 'newtab', 'manual']) &&
+             isOptionalSafeCssValue(bg, 'solidColor', 64) &&
+             isOptionalSafeCssValue(bg, 'gradient', 512) &&
+             isOptionalIntInRange(bg, 'blurVersion', 0, 100);
+    }
+
+    // Validate notes string
+    function isValidNotes(notes) {
+      return notes is string && notes.size() <= 50000;
+    }
+
+    // Validate weatherLocation map
+    function isValidWeatherLocation(loc) {
+      return loc is map &&
+             loc.keys().size() <= 10 &&
+             isOptionalNumberInRange(loc, 'lat', -90, 90) &&
+             isOptionalNumberInRange(loc, 'lon', -180, 180) &&
+             isOptionalStringLength(loc, 'city', 0, 120) &&
+             isOptionalStringLength(loc, 'country', 0, 120) &&
+             isOptionalStringIn(loc, 'mode', ['default', 'auto', 'manual']);
+    }
+
+    // Validate updatedAt numeric epoch timestamp (ms)
+    function isValidUpdatedAt(ts) {
+      return ts is number && ts > 0 && ts <= 9999999999999;
+    }
+
+    // Validate the resulting /users/{userId} document (post-merge for setDoc merge:true)
+    function isValidUserProfile(data) {
+      return data.keys().size() > 0 &&
+             hasOnlyAllowedFields(data, [
+               'settings',
+               'links',
+               'background',
+               'notes',
+               'weatherLocation',
+               'updatedAt'
+             ]) &&
+             (!('settings' in data) || isValidSettings(data.settings)) &&
+             (!('links' in data) || isValidLinks(data.links)) &&
+             (!('background' in data) || isValidBackground(data.background)) &&
+             (!('notes' in data) || isValidNotes(data.notes)) &&
+             (!('weatherLocation' in data) || isValidWeatherLocation(data.weatherLocation)) &&
+             (!('updatedAt' in data) || isValidUpdatedAt(data.updatedAt));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
     match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      // Only the authenticated owner can read their own document; collection listing is blocked
+      allow get: if isOwner(userId);
+      allow list: if false;
+
+      // Both create and update enforce full schema validation (compatible with setDoc merge:true)
+      allow create: if isOwner(userId) && isValidUserProfile(request.resource.data);
+      allow update: if isOwner(userId) && isValidUserProfile(request.resource.data);
+
+      // Owner may delete their own profile document
+      allow delete: if isOwner(userId);
+    }
+
+    // Explicit catch-all default deny for all other collections and subcollections
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

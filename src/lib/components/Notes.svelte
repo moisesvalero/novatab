@@ -1,12 +1,13 @@
 <script>
-  import { notesStore } from '$lib/stores/notesStore';
+  import { onDestroy } from "svelte";
+  import { notesStore, MAX_NOTES_LENGTH } from "$lib/stores/notesStore";
 
   let noteText = $derived($notesStore);
   let isSaved = $state(false);
   let saveTimeout;
 
   function handleInput(e) {
-    const val = e.target.value;
+    const val = e.currentTarget.value;
     notesStore.set(val);
     isSaved = true;
     clearTimeout(saveTimeout);
@@ -14,21 +15,31 @@
       isSaved = false;
     }, 1800);
   }
+
+  onDestroy(() => {
+    clearTimeout(saveTimeout);
+  });
 </script>
 
 <div class="notes-widget glass-panel animate-fade-in">
   <div class="notes-header">
-    <span>📝 Bloc de notas rápido</span>
+    <span><span aria-hidden="true">📝</span> Bloc de notas rápido</span>
     {#if isSaved}
-      <span class="saved-indicator animate-fade-in">Guardado ✓</span>
+      <span
+        class="saved-indicator animate-fade-in"
+        role="status"
+        aria-live="polite"
+      >
+        Guardado ✓
+      </span>
     {/if}
   </div>
   <textarea
     value={noteText}
     oninput={handleInput}
+    maxlength={MAX_NOTES_LENGTH}
     placeholder="Escribe tus notas o pendientes aquí..."
-    aria-label="Bloc de notas rápido"
-  ></textarea>
+    aria-label="Bloc de notas rápido"></textarea>
 </div>
 
 <style>
@@ -47,7 +58,7 @@
     justify-content: space-between;
     font-size: 0.88rem;
     font-weight: 600;
-    color: rgba(255, 255, 255, 0.9);
+    color: rgba(255, 255, 255, 0.92);
     margin-bottom: 10px;
   }
 
@@ -66,24 +77,26 @@
     resize: vertical;
     min-height: 80px;
     max-height: 260px;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    outline: none;
+    border: 1px solid rgba(255, 255, 255, 0.16);
     background: rgba(0, 0, 0, 0.25);
     border-radius: 12px;
     padding: 12px 14px;
     color: #ffffff;
     font-size: 0.92rem;
     line-height: 1.45;
-    transition: all 0.2s ease;
+    transition:
+      border-color 0.2s ease,
+      background-color 0.2s ease,
+      box-shadow 0.2s ease;
   }
 
   textarea:focus {
-    border-color: rgba(56, 189, 248, 0.6);
+    border-color: rgba(56, 189, 248, 0.65);
     background: rgba(0, 0, 0, 0.35);
-    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.15);
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
   }
 
   textarea::placeholder {
-    color: rgba(255, 255, 255, 0.45);
+    color: rgba(255, 255, 255, 0.58);
   }
 </style>

@@ -1,6 +1,6 @@
 <script>
-  import { onMount, onDestroy } from 'svelte';
-  import { settingsStore } from '$lib/stores/settingsStore';
+  import { onMount, onDestroy } from "svelte";
+  import { settingsStore } from "$lib/stores/settingsStore";
 
   let time = $state(new Date());
   let interval;
@@ -22,49 +22,74 @@
   let seconds = $derived(time.getSeconds());
 
   let displayHours = $derived(
-    settings.clockFormat === '12h' 
-      ? (hours % 12 || 12).toString().padStart(2, '0') 
-      : hours.toString().padStart(2, '0')
+    settings.clockFormat === "12h"
+      ? (hours % 12 || 12).toString().padStart(2, "0")
+      : hours.toString().padStart(2, "0"),
   );
-  
-  let displayMinutes = $derived(minutes.toString().padStart(2, '0'));
-  let displaySeconds = $derived(seconds.toString().padStart(2, '0'));
-  let ampm = $derived(hours >= 12 ? 'PM' : 'AM');
+
+  let displayMinutes = $derived(minutes.toString().padStart(2, "0"));
+  let displaySeconds = $derived(seconds.toString().padStart(2, "0"));
+  let ampm = $derived(hours >= 12 ? "PM" : "AM");
+
+  let isoTime = $derived(
+    `${hours.toString().padStart(2, "0")}:${displayMinutes}${settings.showSeconds ? `:${displaySeconds}` : ""}`,
+  );
+
+  let accessibleTime = $derived(
+    `${displayHours}:${displayMinutes}${settings.showSeconds ? `:${displaySeconds}` : ""}${settings.clockFormat === "12h" ? ` ${ampm}` : ""}`,
+  );
 
   let dateFormatted = $derived.by(() => {
-    const raw = time.toLocaleDateString('es-ES', {
-      weekday: 'long',
-      day: 'numeric',
-      month: 'long'
+    const raw = time.toLocaleDateString("es-ES", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
     });
     return raw.charAt(0).toUpperCase() + raw.slice(1);
   });
 
-  let hourDeg = $derived((hours % 12 + minutes / 60) * 30);
+  let hourDeg = $derived(((hours % 12) + minutes / 60) * 30);
   let minDeg = $derived((minutes + seconds / 60) * 6);
   let secDeg = $derived(seconds * 6);
 </script>
 
 <div class="clock-widget">
-  {#if settings.clockType === 'digital'}
+  {#if settings.clockType === "digital"}
     <div class="digital-clock">
-      <h1 class="time-display">
-        <span class="hours">{displayHours}</span><span class="colon">:</span><span class="minutes">{displayMinutes}</span>
+      <time class="time-display" datetime={isoTime}>
+        <span class="hours">{displayHours}</span><span class="colon">
+          :
+        </span><span class="minutes">{displayMinutes}</span>
         {#if settings.showSeconds}
-          <span class="colon">:</span><span class="seconds">{displaySeconds}</span>
+          <span class="colon">:</span><span class="seconds">
+            {displaySeconds}
+          </span>
         {/if}
-        {#if settings.clockFormat === '12h'}
+        {#if settings.clockFormat === "12h"}
           <span class="ampm">{ampm}</span>
         {/if}
-      </h1>
+      </time>
     </div>
   {:else}
-    <div class="analog-clock">
-      <div class="analog-face">
-        <div class="hand hour-hand" style="transform: rotate({hourDeg}deg)"></div>
-        <div class="hand minute-hand" style="transform: rotate({minDeg}deg)"></div>
+    <div
+      class="analog-clock"
+      role="img"
+      aria-label={`Hora actual: ${accessibleTime}`}
+    >
+      <div class="analog-face" aria-hidden="true">
+        <div
+          class="hand hour-hand"
+          style:transform={`rotate(${hourDeg}deg)`}
+        ></div>
+        <div
+          class="hand minute-hand"
+          style:transform={`rotate(${minDeg}deg)`}
+        ></div>
         {#if settings.showSeconds}
-          <div class="hand second-hand" style="transform: rotate({secDeg}deg)"></div>
+          <div
+            class="hand second-hand"
+            style:transform={`rotate(${secDeg}deg)`}
+          ></div>
         {/if}
         <div class="center-dot"></div>
       </div>
@@ -104,7 +129,12 @@
     opacity: 0.85;
     font-weight: 300;
     margin: 0 -1px;
-    animation: pulse 2s infinite ease-in-out;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .colon {
+      animation: pulse 2s infinite ease-in-out;
+    }
   }
 
   .ampm {
@@ -129,6 +159,7 @@
     border-radius: 50%;
     background: rgba(255, 255, 255, 0.12);
     backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
     border: 2px solid rgba(255, 255, 255, 0.25);
     position: relative;
     margin-bottom: 0.4rem;
@@ -184,7 +215,12 @@
   }
 
   @keyframes pulse {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.35; }
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
+    }
   }
 </style>

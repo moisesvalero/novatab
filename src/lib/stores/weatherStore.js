@@ -1,27 +1,65 @@
-import { writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import {
   fetchWeatherData,
   reverseGeocode,
   detectLocationByIp,
 } from "$lib/utils/weather";
+import {
+  readStorageJson,
+  writeStorage,
+  removeStorage,
+} from "$lib/utils/storage";
 
-const CACHE_KEY = "novatab_weather_cache";
+const WEATHER_CACHE_NAME = "novatab_weather_cache";
 const CACHE_TTL = 30 * 60 * 1000; // 30 minutos
+const MAX_LOC_TEXT_LENGTH = 120;
 
-export const DEFAULT_LOCATION = {
+export const DEFAULT_LOCATION = Object.freeze({
   lat: 40.4168,
   lon: -3.7038,
   city: "Madrid",
   country: "España",
   mode: "default", // 'default' | 'auto' | 'manual'
-};
+});
+
+export function isValidLocation(loc) {
+  return Boolean(
+    loc &&
+    typeof loc === "object" &&
+    typeof loc.lat === "number" &&
+    Number.isFinite(loc.lat) &&
+    loc.lat >= -90 &&
+    loc.lat <= 90 &&
+    typeof loc.lon === "number" &&
+    Number.isFinite(loc.lon) &&
+    loc.lon >= -180 &&
+    loc.lon <= 180 &&
+    typeof loc.city === "string" &&
+    loc.city.trim().length > 0,
+  );
+}
+
+function sanitizeLocation(loc, fallbackMode = "default") {
+  return {
+    lat: loc.lat,
+    lon: loc.lon,
+    city: loc.city.trim().slice(0, MAX_LOC_TEXT_LENGTH),
+    country:
+      typeof loc.country === "string"
+        ? loc.country.trim().slice(0, MAX_LOC_TEXT_LENGTH)
+        : "",
+    mode: ["default", "auto", "manual"].includes(loc.mode)
+      ? loc.mode
+      : fallbackMode,
+  };
+}
 
 function createWeatherStore() {
   const isBrowser = typeof window !== "undefined";
 
-  let initial = {
+  const initial = {
     weather: null,
-    location: DEFAULT_LOCATION,
+    location: { ...DEFAULT_LOCATION },
     loading: false,
     isLocating: false,
     lastUpdated: null,
@@ -29,63 +67,44 @@ function createWeatherStore() {
     error: null,
   };
 
-  // Cargar estado inicial desde localStorage en el navegador
   if (isBrowser) {
-    try {
-      const saved = localStorage.getItem(CACHE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.location) {
-          initial.location = parsed.location;
-        }
-        if (parsed.weather) {
-          initial.weather = parsed.weather;
-        }
-        if (parsed.lastUpdated) {
-          initial.lastUpdated = parsed.lastUpdated;
-        }
+    const parsed = readStorageJson(WEATHER_CACHE_NAME, null);
+    if (parsed && typeof parsed === "object") {
+      if (isValidLocation(parsed.location)) {
+        initial.location = sanitizeLocation(parsed.location, "default");
       }
-    } catch (e) {
-      console.error("Error al cargar caché de clima", e);
+      if (parsed.weather && typeof parsed.weather === "object") {
+        initial.weather = parsed.weather;
+      }
+      if (typeof parsed.lastUpdated === "number") {
+        initial.lastUpdated = parsed.lastUpdated;
+      }
     }
   }
 
-  const { subscribe, update } = writable(initial);
+  const { subscribe, set, update } = writable(initial);
 
   function saveCache(data) {
-    if (!isBrowser) return;
-    try {
-      localStorage.setItem(
-        CACHE_KEY,
-        JSON.stringify({
-          location: data.location,
-          weather: data.weather,
-          lastUpdated: data.lastUpdated,
-        }),
-      );
-    } catch (e) {
-      console.error("Error al guardar caché de clima", e);
-    }
+    writeStorage(WEATHER_CACHE_NAME, {
+      location: data.location,
+      weather: data.weather,
+      lastUpdated: data.lastUpdated,
+    });
   }
 
   let initialized = false;
+  let requestSeq = 0;
+  let refreshInterval = null;
 
   const store = {
     subscribe,
 
-    /**
-     * Inicialización idempotente y silenciosa:
-     * - Usa datos cacheados al instante (0ms).
-     * - Si la ubicación es por defecto o heredada de Madrid por el bug anterior, auto-detecta la ciudad real por IP/GPS.
-     * - Si la caché tiene más de 30 min, refresca el clima con las coordenadas guardadas.
-     */
     init: async () => {
       if (!isBrowser || initialized) return;
       initialized = true;
 
       let permState = "unknown";
-      // Consultar estado de permisos de forma pasiva sin activar avisos
-      if (navigator.permissions && navigator.permissions.query) {
+      if (navigator.permissions?.query) {
         try {
           const status = await navigator.permissions.query({
             name: "geolocation",
@@ -96,51 +115,48 @@ function createWeatherStore() {
             update((s) => ({ ...s, permission: status.state }));
           };
         } catch {
-          // Algunos navegadores no admiten la consulta pasiva de geolocalización
+          // Navegador sin consulta pasiva de permisos de geolocalización
         }
       }
 
-      // Comprobar si los datos cacheados siguen vigentes
-      let currentState;
-      const unsubscribe = subscribe((val) => {
-        currentState = val;
-      });
-      unsubscribe();
+      const currentState = get(store);
 
-      // Si el modo es 'default' o tiene Madrid residual por el bug anterior (y no fue fijado manualmente):
-      const needsLocationCorrection =
-        currentState.location?.mode === "default" ||
-        (currentState.location?.mode === "auto" &&
-          currentState.location?.city === "Madrid");
+      // Programar refresco automático cada 30 min mientras la pestaña permanezca abierta
+      if (!refreshInterval) {
+        refreshInterval = setInterval(() => {
+          store.refresh();
+        }, CACHE_TTL);
+      }
 
-      if (needsLocationCorrection) {
+      // Solo auto-detectar si el usuario todavía está en la ubicación por defecto
+      if (currentState.location?.mode === "default") {
         if (permState === "granted" && navigator.geolocation) {
-          // Si el usuario ya dio permiso GPS, resolver ubicación precisa inmediatamente
           store.requestGeolocation();
           return;
         }
 
-        // Si no hay GPS explícito, detectar pasivamente por IP (detecta Alcoy de inmediato)
+        const seq = ++requestSeq;
         const ipLocation = await detectLocationByIp();
-        if (ipLocation) {
+        if (seq !== requestSeq) return;
+
+        if (ipLocation && isValidLocation({ ...ipLocation, mode: "auto" })) {
           const weather = await fetchWeatherData(
             ipLocation.lat,
             ipLocation.lon,
           );
-          const now = Date.now();
+          if (seq !== requestSeq) return;
+
+          const now = weather ? Date.now() : null;
           update((s) => {
             const next = {
               ...s,
-              location: {
-                lat: ipLocation.lat,
-                lon: ipLocation.lon,
-                city: ipLocation.city,
-                country: ipLocation.country || "España",
-                mode: "auto",
-              },
-              weather: weather || s.weather,
-              lastUpdated: now,
-              error: null,
+              location: sanitizeLocation(
+                { ...ipLocation, mode: "auto" },
+                "auto",
+              ),
+              weather: weather ?? s.weather,
+              lastUpdated: now ?? s.lastUpdated,
+              error: weather ? null : "No se pudo obtener el clima actual.",
             };
             saveCache(next);
             return next;
@@ -155,56 +171,41 @@ function createWeatherStore() {
         Date.now() - currentState.lastUpdated > CACHE_TTL;
 
       if (isStale) {
-        // Refrescar en segundo plano con las coordenadas ya guardadas
-        const lat = currentState.location?.lat ?? DEFAULT_LOCATION.lat;
-        const lon = currentState.location?.lon ?? DEFAULT_LOCATION.lon;
-
-        const weather = await fetchWeatherData(lat, lon);
-        if (weather) {
-          const now = Date.now();
-          update((s) => {
-            const next = {
-              ...s,
-              weather,
-              lastUpdated: now,
-              error: null,
-            };
-            saveCache(next);
-            return next;
-          });
-        }
+        await store.refresh();
       }
     },
 
-    /**
-     * Acción explícita solicitada por el usuario (ej. clic en "Detectar mi ubicación")
-     * o llamada interna si el permiso GPS ya estaba concedido.
-     */
     requestGeolocation: async () => {
       if (!isBrowser) return;
 
+      const seq = ++requestSeq;
       update((s) => ({ ...s, isLocating: true, error: null }));
 
       const applyIpFallback = async () => {
         try {
           const ipLocation = await detectLocationByIp();
-          if (ipLocation && ipLocation.city) {
-            const weather = await fetchWeatherData(ipLocation.lat, ipLocation.lon);
-            const now = Date.now();
+          if (seq !== requestSeq) return true;
+          if (ipLocation && isValidLocation({ ...ipLocation, mode: "auto" })) {
+            const weather = await fetchWeatherData(
+              ipLocation.lat,
+              ipLocation.lon,
+            );
+            if (seq !== requestSeq) return true;
+
+            const now = weather ? Date.now() : null;
             update((s) => {
               const next = {
                 ...s,
                 isLocating: false,
-                location: {
-                  lat: ipLocation.lat,
-                  lon: ipLocation.lon,
-                  city: ipLocation.city,
-                  country: ipLocation.country || "España",
-                  mode: "auto",
-                },
-                weather: weather || s.weather,
+                location: sanitizeLocation(
+                  { ...ipLocation, mode: "auto" },
+                  "auto",
+                ),
+                weather: weather ?? null,
                 lastUpdated: now,
-                error: null,
+                error: weather
+                  ? null
+                  : "No se pudo obtener la previsión del tiempo.",
               };
               saveCache(next);
               return next;
@@ -219,11 +220,12 @@ function createWeatherStore() {
 
       if (!navigator.geolocation) {
         const ok = await applyIpFallback();
+        if (seq !== requestSeq) return;
         if (!ok) {
           update((s) => ({
             ...s,
             isLocating: false,
-            error: s.location?.city ? null : "No se pudo determinar la ubicación.",
+            error: "No se pudo determinar la ubicación actual.",
           }));
         }
         return;
@@ -231,90 +233,101 @@ function createWeatherStore() {
 
       navigator.geolocation.getCurrentPosition(
         async (pos) => {
+          if (seq !== requestSeq) return;
           const lat = pos.coords.latitude;
           const lon = pos.coords.longitude;
 
-          // Obtener datos del clima y geocodificación inversa real en paralelo
           const [weather, geoInfo] = await Promise.all([
             fetchWeatherData(lat, lon),
             reverseGeocode(lat, lon),
           ]);
+          if (seq !== requestSeq) return;
 
-          const cityName = geoInfo?.city || "Ubicación actual";
-          const countryName = geoInfo?.country || "";
+          const newLocation = sanitizeLocation(
+            {
+              lat,
+              lon,
+              city: geoInfo?.city || "Ubicación actual",
+              country: geoInfo?.country || "",
+              mode: "auto",
+            },
+            "auto",
+          );
 
-          const newLocation = {
-            lat,
-            lon,
-            city: cityName,
-            country: countryName,
-            mode: "auto",
-          };
-
-          const now = Date.now();
+          const now = weather ? Date.now() : null;
           update((s) => {
             const next = {
               ...s,
               isLocating: false,
               location: newLocation,
-              weather: weather || s.weather,
+              weather: weather ?? null,
               lastUpdated: now,
               permission: "granted",
-              error: null,
+              error: weather
+                ? null
+                : "Ubicación detectada, pero no se pudo obtener el clima.",
             };
             saveCache(next);
             return next;
           });
         },
         async (err) => {
-          console.warn("Geolocalización por navegador falló, recurriendo a detección por IP...", err);
+          if (seq !== requestSeq) return;
+          console.warn(
+            "Geolocalización por navegador falló, intentando por IP...",
+            err,
+          );
           const ok = await applyIpFallback();
+          if (seq !== requestSeq) return;
           if (!ok) {
             update((s) => ({
               ...s,
               isLocating: false,
               permission: err.code === 1 ? "denied" : s.permission,
-              error: s.location?.city
-                ? null
-                : (err.code === 1
-                    ? "Permiso de ubicación denegado."
-                    : "No se pudo determinar la ubicación actual."),
+              error:
+                err.code === 1
+                  ? "Permiso de ubicación denegado."
+                  : "No se pudo determinar la ubicación actual.",
             }));
           }
         },
-        { 
-          enableHighAccuracy: false, 
-          timeout: 6000, 
-          maximumAge: 1000 * 60 * 30 
+        {
+          enableHighAccuracy: false,
+          timeout: 6000,
+          maximumAge: 1000 * 60 * 30,
         },
       );
     },
 
-    /**
-     * Establecer ciudad manualmente desde el buscador de Ajustes.
-     */
     setCity: async ({ name, country, latitude, longitude }) => {
-      update((s) => ({ ...s, loading: true, error: null }));
-
-      const newLocation = {
+      const candidate = {
         lat: latitude,
         lon: longitude,
         city: name,
         country: country || "",
         mode: "manual",
       };
+      if (!isValidLocation(candidate)) return;
 
+      const seq = ++requestSeq;
+      update((s) => ({ ...s, loading: true, isLocating: false, error: null }));
+
+      const newLocation = sanitizeLocation(candidate, "manual");
       const weather = await fetchWeatherData(latitude, longitude);
-      const now = Date.now();
+      if (seq !== requestSeq) return;
+
+      const now = weather ? Date.now() : null;
 
       update((s) => {
         const next = {
           ...s,
           loading: false,
           location: newLocation,
-          weather: weather || s.weather,
+          weather: weather ?? null,
           lastUpdated: now,
-          error: null,
+          error: weather
+            ? null
+            : "No se pudo actualizar el clima para esta ciudad.",
         };
         saveCache(next);
         return next;
@@ -322,32 +335,95 @@ function createWeatherStore() {
     },
 
     /**
-     * Refrescar manualmente los datos del clima con la ubicación actual.
+     * Aplica de forma síncrona una ubicación sincronizada desde la nube/respaldo
+     * (evitando ecos de escritura en syncService) y refresca el clima en segundo plano.
      */
-    refresh: async () => {
-      let currentState;
-      const unsubscribe = subscribe((val) => {
-        currentState = val;
-      });
-      unsubscribe();
+    applyRemoteLocation: async (remoteLocation) => {
+      if (!isValidLocation(remoteLocation)) return;
+      const normalizedLoc = sanitizeLocation(remoteLocation, "manual");
+      const current = get(store);
+      const sameLocation =
+        Math.abs((current.location?.lat ?? 0) - normalizedLoc.lat) < 0.001 &&
+        Math.abs((current.location?.lon ?? 0) - normalizedLoc.lon) < 0.001 &&
+        current.location?.city === normalizedLoc.city &&
+        current.location?.mode === normalizedLoc.mode;
 
+      if (sameLocation && current.weather) return;
+
+      // Actualización síncrona de location antes del fetch para integrarse limpiamente con syncService
+      update((s) => {
+        const next = {
+          ...s,
+          location: normalizedLoc,
+          error: null,
+        };
+        saveCache(next);
+        return next;
+      });
+
+      const seq = ++requestSeq;
+      const weather = await fetchWeatherData(
+        normalizedLoc.lat,
+        normalizedLoc.lon,
+      );
+      if (seq !== requestSeq) return;
+
+      if (weather) {
+        update((s) => {
+          const next = {
+            ...s,
+            weather,
+            lastUpdated: Date.now(),
+            error: null,
+          };
+          saveCache(next);
+          return next;
+        });
+      }
+    },
+
+    refresh: async () => {
+      const currentState = get(store);
+      const seq = ++requestSeq;
       update((s) => ({ ...s, loading: true }));
+
       const lat = currentState.location?.lat ?? DEFAULT_LOCATION.lat;
       const lon = currentState.location?.lon ?? DEFAULT_LOCATION.lon;
 
       const weather = await fetchWeatherData(lat, lon);
-      const now = Date.now();
+      if (seq !== requestSeq) return;
 
       update((s) => {
         const next = {
           ...s,
           loading: false,
-          weather: weather || s.weather,
-          lastUpdated: now,
-          error: null,
+          weather: weather ?? s.weather,
+          lastUpdated: weather ? Date.now() : s.lastUpdated,
+          error: weather
+            ? null
+            : "No se pudo actualizar el clima en este momento.",
         };
         saveCache(next);
         return next;
+      });
+    },
+
+    reset: () => {
+      requestSeq++;
+      removeStorage(WEATHER_CACHE_NAME);
+      initialized = false;
+      if (refreshInterval) {
+        clearInterval(refreshInterval);
+        refreshInterval = null;
+      }
+      set({
+        weather: null,
+        location: { ...DEFAULT_LOCATION },
+        loading: false,
+        isLocating: false,
+        lastUpdated: null,
+        permission: "unknown",
+        error: null,
       });
     },
   };

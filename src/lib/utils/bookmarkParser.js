@@ -1,3 +1,5 @@
+import { isSafeHttpUrl } from "$lib/utils/url";
+
 /**
  * Parsea un archivo HTML de marcadores exportado desde navegadores
  * (Chrome, Firefox, Brave, Safari, Edge) en formato estándar Netscape Bookmark.
@@ -10,7 +12,6 @@ export function parseBookmarksHtml(htmlContent) {
     return { bookmarks: [], totalParsed: 0 };
   }
 
-  // Parser DOM nativo del navegador
   const parser = new DOMParser();
   const doc = parser.parseFromString(htmlContent, "text/html");
   const anchors = doc.querySelectorAll("a[href]");
@@ -19,11 +20,9 @@ export function parseBookmarksHtml(htmlContent) {
   const seenUrls = new Set();
 
   for (const a of anchors) {
-    let url = a.getAttribute("href") || "";
-    url = url.trim();
+    const url = (a.getAttribute("href") || "").trim();
 
-    // Solo admitir enlaces http:// y https:// válidos (descarta javascript:, chrome://, about:, etc.)
-    if (!/^https?:\/\//i.test(url)) {
+    if (!isSafeHttpUrl(url)) {
       continue;
     }
 
@@ -36,12 +35,11 @@ export function parseBookmarksHtml(htmlContent) {
       }
     }
 
-    // Normalizar URL para evitar duplicados exactos dentro del mismo archivo
     const normalized = url.toLowerCase().replace(/\/$/, "");
     if (!seenUrls.has(normalized)) {
       seenUrls.add(normalized);
       bookmarks.push({
-        title,
+        title: title.slice(0, 120),
         url,
       });
     }

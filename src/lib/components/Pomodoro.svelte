@@ -1,81 +1,147 @@
 <script>
-  import { onDestroy } from 'svelte';
-  import { Play, Pause, RotateCcw, Bell } from '@lucide/svelte';
+  import { onDestroy } from "svelte";
+  import { Play, Pause, RotateCcw, Bell } from "@lucide/svelte";
 
   const MODES = {
     pomodoro: 25 * 60,
     shortBreak: 5 * 60,
-    longBreak: 15 * 60
+    longBreak: 15 * 60,
   };
 
-  let currentMode = $state('pomodoro');
+  let currentMode = $state("pomodoro");
   let timeLeft = $state(MODES.pomodoro);
   let isRunning = $state(false);
   let isCompleted = $state(false);
   let timerInterval;
+  let endTimestamp = 0;
+
+  function playCompletionChime() {
+    if (typeof window === "undefined") return;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    try {
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const notes = [587.33, 880]; // D5 -> A5 suave
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + idx * 0.18);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.18);
+        gain.gain.exponentialRampToValueAtTime(0.12, now + idx * 0.18 + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.18 + 0.35);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.18);
+        osc.stop(now + idx * 0.18 + 0.36);
+      });
+      setTimeout(() => {
+        ctx.close().catch(() => {});
+      }, 900);
+    } catch {
+      // El navegador bloqueó audio sin interacción previa
+    }
+  }
+
+  function clearTimer() {
+    if (timerInterval) {
+      clearInterval(timerInterval);
+      timerInterval = null;
+    }
+  }
 
   function setMode(mode) {
     currentMode = mode;
     timeLeft = MODES[mode];
     isRunning = false;
     isCompleted = false;
-    clearInterval(timerInterval);
+    endTimestamp = 0;
+    clearTimer();
+  }
+
+  function tick() {
+    const remaining = Math.max(
+      0,
+      Math.ceil((endTimestamp - Date.now()) / 1000),
+    );
+    timeLeft = remaining;
+    if (remaining <= 0) {
+      isRunning = false;
+      isCompleted = true;
+      endTimestamp = 0;
+      clearTimer();
+      playCompletionChime();
+    }
   }
 
   function toggleTimer() {
     isCompleted = false;
     if (isRunning) {
+      tick();
       isRunning = false;
-      clearInterval(timerInterval);
-    } else {
-      isRunning = true;
-      timerInterval = setInterval(() => {
-        if (timeLeft > 0) {
-          timeLeft -= 1;
-        } else {
-          isRunning = false;
-          isCompleted = true;
-          clearInterval(timerInterval);
-        }
-      }, 1000);
+      clearTimer();
+      return;
     }
+
+    if (timeLeft <= 0) {
+      timeLeft = MODES[currentMode];
+    }
+
+    isRunning = true;
+    endTimestamp = Date.now() + timeLeft * 1000;
+    clearTimer();
+    timerInterval = setInterval(tick, 250);
   }
 
   function resetTimer() {
     isRunning = false;
     isCompleted = false;
-    clearInterval(timerInterval);
+    endTimestamp = 0;
+    clearTimer();
     timeLeft = MODES[currentMode];
   }
 
   onDestroy(() => {
-    if (timerInterval) clearInterval(timerInterval);
+    clearTimer();
   });
 
-  let minutes = $derived(Math.floor(timeLeft / 60).toString().padStart(2, '0'));
-  let seconds = $derived((timeLeft % 60).toString().padStart(2, '0'));
+  let minutes = $derived(
+    Math.floor(timeLeft / 60)
+      .toString()
+      .padStart(2, "0"),
+  );
+  let seconds = $derived((timeLeft % 60).toString().padStart(2, "0"));
 </script>
 
-<div class="pomodoro-widget glass-panel animate-fade-in {isCompleted ? 'completed-pulse' : ''}">
-  <div class="modes">
-    <button 
-      type="button" 
-      class="mode-btn {currentMode === 'pomodoro' ? 'active' : ''}" 
-      onclick={() => setMode('pomodoro')}
+<div
+  class="pomodoro-widget glass-panel animate-fade-in {isCompleted
+    ? 'completed-pulse'
+    : ''}"
+>
+  <div class="modes" role="group" aria-label="Modos de temporizador Pomodoro">
+    <button
+      type="button"
+      class="mode-btn {currentMode === 'pomodoro' ? 'active' : ''}"
+      aria-pressed={currentMode === "pomodoro"}
+      onclick={() => setMode("pomodoro")}
     >
       Pomodoro
     </button>
-    <button 
-      type="button" 
-      class="mode-btn {currentMode === 'shortBreak' ? 'active' : ''}" 
-      onclick={() => setMode('shortBreak')}
+    <button
+      type="button"
+      class="mode-btn {currentMode === 'shortBreak' ? 'active' : ''}"
+      aria-pressed={currentMode === "shortBreak"}
+      onclick={() => setMode("shortBreak")}
     >
       Descanso
     </button>
-    <button 
-      type="button" 
-      class="mode-btn {currentMode === 'longBreak' ? 'active' : ''}" 
-      onclick={() => setMode('longBreak')}
+    <button
+      type="button"
+      class="mode-btn {currentMode === 'longBreak' ? 'active' : ''}"
+      aria-pressed={currentMode === "longBreak"}
+      onclick={() => setMode("longBreak")}
     >
       Largo
     </button>
@@ -86,33 +152,33 @@
   </div>
 
   {#if isCompleted}
-    <div class="completed-msg animate-fade-in">
-      <Bell size={14} />
+    <div class="completed-msg animate-fade-in" role="status" aria-live="polite">
+      <Bell size={14} aria-hidden="true" />
       <span>¡Tiempo completado!</span>
     </div>
   {/if}
 
   <div class="controls">
-    <button 
-      type="button" 
-      class="ctrl-btn play-btn" 
-      onclick={toggleTimer} 
-      aria-label={isRunning ? 'Pausar' : 'Iniciar'}
+    <button
+      type="button"
+      class="ctrl-btn play-btn"
+      onclick={toggleTimer}
+      aria-label={isRunning ? "Pausar temporizador" : "Iniciar temporizador"}
     >
       {#if isRunning}
-        <Pause size={18} />
+        <Pause size={18} aria-hidden="true" />
       {:else}
-        <Play size={18} />
+        <Play size={18} aria-hidden="true" />
       {/if}
     </button>
-    <button 
-      type="button" 
-      class="ctrl-btn" 
-      onclick={resetTimer} 
+    <button
+      type="button"
+      class="ctrl-btn"
+      onclick={resetTimer}
       title="Reiniciar"
       aria-label="Reiniciar temporizador"
     >
-      <RotateCcw size={16} />
+      <RotateCcw size={16} aria-hidden="true" />
     </button>
   </div>
 </div>
@@ -124,7 +190,9 @@
     margin: 1rem auto;
     padding: 18px;
     text-align: center;
-    transition: border-color 0.3s ease, box-shadow 0.3s ease;
+    transition:
+      border-color 0.3s ease,
+      box-shadow 0.3s ease;
   }
 
   .completed-pulse {
@@ -145,8 +213,10 @@
     padding: 6px 14px;
     border-radius: 9999px;
     background: rgba(255, 255, 255, 0.08);
-    color: rgba(255, 255, 255, 0.75);
-    transition: all 0.2s ease;
+    color: rgba(255, 255, 255, 0.8);
+    transition:
+      background-color 0.2s ease,
+      color 0.2s ease;
   }
 
   .mode-btn:hover {
@@ -205,23 +275,40 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: all 0.2s ease;
+    transition:
+      background-color 0.2s ease,
+      box-shadow 0.2s ease;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .ctrl-btn {
+      transition:
+        transform 0.2s ease,
+        background-color 0.2s ease,
+        box-shadow 0.2s ease;
+    }
+
+    .ctrl-btn:hover {
+      transform: scale(1.05);
+    }
+
+    .play-btn:hover {
+      transform: scale(1.08);
+    }
   }
 
   .ctrl-btn:hover {
     background: rgba(255, 255, 255, 0.22);
-    transform: scale(1.05);
   }
 
   .play-btn {
-    background: linear-gradient(135deg, #38bdf8 0%, #818cf8 100%);
+    background: linear-gradient(135deg, #0284c7 0%, #4f46e5 100%);
     width: 46px;
     height: 46px;
-    box-shadow: 0 4px 14px rgba(56, 189, 248, 0.35);
+    box-shadow: 0 4px 14px rgba(2, 132, 199, 0.35);
   }
 
   .play-btn:hover {
-    transform: scale(1.08);
     box-shadow: 0 6px 20px rgba(56, 189, 248, 0.5);
   }
 </style>

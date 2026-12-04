@@ -23,12 +23,40 @@ export const CURATED_QUOTES = [
     author: "Muhammad Ali",
   },
   { text: "El momento perfecto es ahora.", author: "Proverbio Zen" },
+  {
+    text: "La claridad precede a la maestría.",
+    author: "Robin Sharma",
+  },
+  {
+    text: "Pequeños pasos cada día conducen a grandes resultados.",
+    author: "Proverbio popular",
+  },
+  {
+    text: "El enfoque consiste en decir que no a cien buenas ideas.",
+    author: "Steve Jobs",
+  },
+  {
+    text: "La disciplina es elegir entre lo que quieres ahora y lo que más quieres.",
+    author: "Abraham Lincoln",
+  },
+  {
+    text: "Lo perfecto es enemigo de lo bueno.",
+    author: "Voltaire",
+  },
 ];
 
+export function getDailyQuoteIndex(total, date = new Date()) {
+  const daySeed =
+    date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
+  return daySeed % total;
+}
+
 function createQuotesStore() {
+  const initialIndex = getDailyQuoteIndex(CURATED_QUOTES.length);
+
   const { subscribe, update } = writable({
-    index: 0,
-    quote: CURATED_QUOTES[0],
+    index: initialIndex,
+    quote: CURATED_QUOTES[initialIndex],
   });
 
   return {
